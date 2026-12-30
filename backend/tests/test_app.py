@@ -21,6 +21,7 @@ class MemoryQuery:
         self.fields = "*"
         self.payload = None
         self.filters = []
+        self.returning = False
         self.limit_value = None
         self.order_by = None
         self.descending = False
@@ -28,6 +29,7 @@ class MemoryQuery:
 
     def select(self, fields="*", count=None):
         self.fields = fields
+        self.returning = True
         self.exact_count = count == "exact"
         return self
 
@@ -86,7 +88,7 @@ class MemoryQuery:
                 deleted = [dict(row) for row in matches]
                 for row in matches:
                     rows.remove(row)
-                return Result(deleted)
+                return Result(deleted if self.returning else [])
 
             count = len(matches) if self.exact_count else None
             output = [dict(row) for row in matches]

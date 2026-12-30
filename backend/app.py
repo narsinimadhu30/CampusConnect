@@ -370,6 +370,7 @@ def delete_registration(event_id: str):
                 .delete()
                 .eq("event_id", event_id)
                 .eq("user_id", user_id)
+                .select("id")
                 .execute()
             )
         if not result.data:
