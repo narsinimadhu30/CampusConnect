@@ -170,7 +170,7 @@ class CampusConnectApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"}).status_code, 409)
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-closed", "user_id": "student-3"}).status_code, 409)
 
-        cancelled = self.client.delete("/api/registrations/event-open?user_id=student-1")
+        cancelled = self.client.delete("/api/registrations/registration-1?user_id=student-1")
         self.assertEqual(cancelled.status_code, 200)
         reopened_seat = self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"})
         self.assertEqual(reopened_seat.status_code, 201)

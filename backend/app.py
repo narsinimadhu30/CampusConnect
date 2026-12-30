@@ -347,13 +347,26 @@ def create_registration():
         return database_error(error)
 
 
-@app.delete("/api/registrations/<event_id>")
-def delete_registration(event_id: str):
+@app.delete("/api/registrations/<registration_id>")
+def delete_registration(registration_id: str):
     user_id = request.args.get("user_id")
     if not user_id:
         return api_error("user_id query parameter is required", 400)
 
     try:
+        existing = (
+            supabase.table("registrations")
+            .select("id, event_id, user_id")
+            .eq("id", registration_id)
+            .eq("user_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if not existing.data:
+            return api_error("Registration not found for the selected student profile", 404)
+        registration = existing.data[0]
+        event_id = registration["event_id"]
+
         deleted = call_atomic_rpc("campusconnect_deregister", {
             "p_event_id": event_id,
             "p_user_id": user_id,
@@ -368,7 +381,7 @@ def delete_registration(event_id: str):
             result = (
                 supabase.table("registrations")
                 .delete()
-                .eq("event_id", event_id)
+                .eq("id", registration_id)
                 .eq("user_id", user_id)
                 .select("id")
                 .execute()

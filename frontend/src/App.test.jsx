@@ -58,8 +58,8 @@ function configureMockApi() {
     state.registrations.push(registration);
     return registration;
   });
-  mockedApi.deregister.mockImplementation(async (userId, eventId) => {
-    state.registrations = state.registrations.filter((row) => !(row.user_id === userId && row.event_id === eventId));
+  mockedApi.deregister.mockImplementation(async (userId, registrationId) => {
+    state.registrations = state.registrations.filter((row) => !(row.user_id === userId && row.id === registrationId));
     return { deleted: true };
   });
   mockedApi.createEvent.mockImplementation(async (event) => {
@@ -116,7 +116,7 @@ describe('CampusConnect workflows', () => {
     fireEvent.click(screen.getByRole('button', { name: /My Registrations/ }));
     expect(await screen.findByText(/Registration ID/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Cancel registration/ }));
-    await waitFor(() => expect(mockedApi.deregister).toHaveBeenCalledWith('student-1', 'event-1'));
+    await waitFor(() => expect(mockedApi.deregister).toHaveBeenCalledWith('student-1', 'registration-1'));
     expect(await screen.findByText('No registrations yet')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Explore Events/ }));
     expect(await screen.findByText('0 / 5 seats')).toBeTruthy();

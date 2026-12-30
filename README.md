@@ -57,6 +57,6 @@ Do not commit `.env` files or service role keys. Configure secrets in Render's e
 - `PATCH /api/events/<event_id>` — edit or close/reopen an event
 - `DELETE /api/events/<event_id>?organizer_id=<uuid>` — delete an event and its registrations
 - `POST /api/registrations` — register a user for an event (`user_id`, `event_id` JSON fields)
-- `DELETE /api/registrations/<event_id>?user_id=<uuid>` — cancel a registration
+- `DELETE /api/registrations/<registration_id>?user_id=<uuid>` — cancel a specific registration
 - `GET /api/me/registrations?user_id=<uuid>` — list a user's registrations
 - `GET /api/events/<event_id>/registrations?organizer_id=<uuid>` — list registered students

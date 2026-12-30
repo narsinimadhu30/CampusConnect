@@ -35,8 +35,8 @@ export const api = {
     `/api/events/${encodeURIComponent(eventId)}/registrations?organizer_id=${encodeURIComponent(organizerId)}`,
   ),
   register: (userId, eventId) => request('/api/registrations', json('POST', { user_id: userId, event_id: eventId })),
-  deregister: (userId, eventId) => request(
-    `/api/registrations/${encodeURIComponent(eventId)}?user_id=${encodeURIComponent(userId)}`,
+  deregister: (userId, registrationId) => request(
+    `/api/registrations/${encodeURIComponent(registrationId)}?user_id=${encodeURIComponent(userId)}`,
     { method: 'DELETE' },
   ),
   createEvent: (event) => request('/api/events', json('POST', event)),

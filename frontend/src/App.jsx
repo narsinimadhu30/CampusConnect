@@ -195,10 +195,17 @@ function App() {
     runAction(`register-${event.id}`, () => api.register(activeUser.id, event.id), 'You are registered.');
   };
 
-  const deregister = (event) => {
+  const deregister = (event, registrationId = null) => {
     if (!activeUser) return;
     if (!window.confirm(`Cancel your registration for “${event.title}”?`)) return;
-    runAction(`deregister-${event.id}`, () => api.deregister(activeUser.id, event.id), 'Registration cancelled.');
+    const registration = registrations.find((row) => row.event_id === event.id && row.user_id === activeUser.id);
+    const targetId = registrationId || registration?.id;
+    if (!targetId) {
+      refreshData(true);
+      setNotice({ type: 'error', message: 'Could not find this registration for the selected student profile. Refresh the page and check the selected profile.' });
+      return;
+    }
+    runAction(`deregister-${event.id}`, () => api.deregister(activeUser.id, targetId), 'Registration cancelled.');
   };
 
   const saveEvent = (eventId, values) => {
@@ -389,7 +396,7 @@ function App() {
                   {registrations.length ? <div className="registration-list">{registrations.map((registration) => {
                     const event = events.find((item) => item.id === registration.event_id) || registration.events;
                     if (!event) return null;
-                    return <RegistrationRow key={registration.id} registration={registration} event={event} pending={pending} onDetails={() => setModal({ type: 'details', event })} onCancel={() => deregister(event)} />;
+                    return <RegistrationRow key={registration.id} registration={registration} event={event} pending={pending} onDetails={() => setModal({ type: 'details', event })} onCancel={() => deregister(event, registration.id)} />;
                   })}</div> : <EmptyState title="No registrations yet" detail="Explore events and register for one to see it here." action="Explore events" onAction={() => goTo('explore')} />}
                 </section>
               )}
