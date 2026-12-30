@@ -205,7 +205,12 @@ function App() {
       setNotice({ type: 'error', message: 'Could not find this registration for the selected student profile. Refresh the page and check the selected profile.' });
       return;
     }
-    runAction(`deregister-${event.id}`, () => api.deregister(activeUser.id, targetId), 'Registration cancelled.');
+    runAction(`deregister-${event.id}`, async () => {
+      await api.deregister(activeUser.id, targetId);
+      // Reflect the confirmed deletion immediately. The follow-up refresh can
+      // fail independently, so it must not leave a stale Registered button.
+      setRegistrations((current) => current.filter((row) => row.id !== targetId));
+    }, 'Registration cancelled.');
   };
 
   const saveEvent = (eventId, values) => {
