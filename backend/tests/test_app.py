@@ -153,6 +153,20 @@ class CampusConnectApiTests(unittest.TestCase):
     def tearDown(self):
         api_module.supabase = self.original_supabase
 
+    def test_cors_preflight_allows_frontend_json_requests(self):
+        response = self.client.options(
+            "/api/registrations",
+            headers={
+                "Origin": "https://campusconnect.vercel.app",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
+        self.assertIn("POST", response.headers.get("Access-Control-Allow-Methods", ""))
+        self.assertIn("Content-Type", response.headers.get("Access-Control-Allow-Headers", ""))
+
     def test_live_user_profiles_and_event_counts(self):
         users = self.client.get("/api/users?role=attendee")
         self.assertEqual(users.status_code, 200)

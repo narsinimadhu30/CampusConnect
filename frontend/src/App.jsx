@@ -129,13 +129,23 @@ function App() {
         setRegistrations([]);
       }
       setLoadError('');
+      return { ok: true };
     } catch (error) {
-      if (!silent || events.length === 0) setLoadError(error.message || 'Could not load CampusConnect data.');
+      const message = error.message || 'Could not load CampusConnect data.';
+      if (!silent || events.length === 0) setLoadError(message);
+      return { ok: false, error: message };
     } finally {
       setLoading(false);
       setSyncing(false);
     }
   }, [activeUserId, events.length]);
+
+  const handleManualRefresh = async () => {
+    const result = await refreshData(true);
+    setNotice(result.ok
+      ? { type: 'success', message: 'Campus data refreshed.' }
+      : { type: 'error', message: `Could not refresh data: ${result.error}` });
+  };
 
   useEffect(() => {
     refreshData();
@@ -347,7 +357,10 @@ function App() {
             </button>
           ))}
           <div className="nav-divider" />
-          <button className="nav-item subtle" onClick={() => refreshData()}><Activity size={18} /><span>Refresh data</span></button>
+          <button className="nav-item subtle" onClick={handleManualRefresh} disabled={syncing} aria-busy={syncing}>
+            {syncing ? <LoaderCircle size={18} className="spin" /> : <Activity size={18} />}
+            <span>{syncing ? 'Refreshing…' : 'Refresh data'}</span>
+          </button>
         </nav>
         <div className="sidebar-spacer" />
         <div className="term-card">

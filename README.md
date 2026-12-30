@@ -17,6 +17,19 @@ Run the frontend workflow tests with `npm test` and create a production bundle w
 
 The frontend defaults to the deployed API at `https://campusconnect-dkgg.onrender.com`. Set `VITE_API_BASE_URL` in `frontend/.env` to use another API. It refreshes data every 15 seconds and immediately after actions. No authentication is added; the role switcher selects an existing `attendee` or `organizer` user row.
 
+## Deploy the frontend to Vercel
+
+Import this GitHub repository into Vercel and use these project settings:
+
+- **Root Directory:** `frontend`
+- **Framework Preset:** Vite
+- **Install Command:** `npm ci`
+- **Build Command:** `npm run build`
+- **Output Directory:** `dist`
+- **Environment Variable:** `VITE_API_BASE_URL=https://campusconnect-dkgg.onrender.com` (set for Production and Preview)
+
+The `frontend/vercel.json` rewrite keeps direct page loads on the React app. The API URL is public frontend configuration; do not put Supabase keys or other secrets in a `VITE_` variable. Flask already returns CORS headers for the frontend's JSON requests.
+
 ## Backend local setup
 
 Use Python 3.12 or newer. From the repository root:
