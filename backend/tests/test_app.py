@@ -180,6 +180,10 @@ class CampusConnectApiTests(unittest.TestCase):
         reopened_seat = self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"})
         self.assertEqual(reopened_seat.status_code, 201)
 
+        legacy_cancel = self.client.delete("/api/registrations/event-open?user_id=student-3")
+        self.assertEqual(legacy_cancel.status_code, 200)
+        self.assertNotIn("student-3", [row["user_id"] for row in self.db.tables["registrations"]])
+
     def test_student_registration_list_includes_current_event(self):
         response = self.client.get("/api/me/registrations?user_id=student-1")
         self.assertEqual(response.status_code, 200)

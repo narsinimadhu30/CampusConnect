@@ -362,12 +362,26 @@ def delete_registration(registration_id: str):
             .execute()
         )
         if not existing.data:
+            # Compatibility for an already-open frontend bundle that still
+            # sends event_id instead of registrations.id.
+            event = read_event(registration_id)
+            if event:
+                existing = (
+                    supabase.table("registrations")
+                    .select("id, event_id, user_id")
+                    .eq("event_id", registration_id)
+                    .eq("user_id", user_id)
+                    .limit(1)
+                    .execute()
+                )
+        if not existing.data:
             # DELETE is idempotent. A previous request may have removed the row
             # but lost its response, leaving a stale Registered button on screen.
             return jsonify({"deleted": True, "already_absent": True})
         registration = existing.data[0]
         if registration.get("user_id") != user_id:
             return api_error("This registration belongs to a different student profile", 403)
+        registration_id = registration["id"]
         event_id = registration["event_id"]
 
         deleted = call_atomic_rpc("campusconnect_deregister", {
