@@ -170,8 +170,13 @@ class CampusConnectApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"}).status_code, 409)
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-closed", "user_id": "student-3"}).status_code, 409)
 
+        wrong_profile = self.client.delete("/api/registrations/registration-1?user_id=student-2")
+        self.assertEqual(wrong_profile.status_code, 403)
         cancelled = self.client.delete("/api/registrations/registration-1?user_id=student-1")
         self.assertEqual(cancelled.status_code, 200)
+        retry_cancelled = self.client.delete("/api/registrations/registration-1?user_id=student-1")
+        self.assertEqual(retry_cancelled.status_code, 200)
+        self.assertTrue(retry_cancelled.get_json()["already_absent"])
         reopened_seat = self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"})
         self.assertEqual(reopened_seat.status_code, 201)
 

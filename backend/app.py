@@ -358,13 +358,16 @@ def delete_registration(registration_id: str):
             supabase.table("registrations")
             .select("id, event_id, user_id")
             .eq("id", registration_id)
-            .eq("user_id", user_id)
             .limit(1)
             .execute()
         )
         if not existing.data:
-            return api_error("Registration not found for the selected student profile", 404)
+            # DELETE is idempotent. A previous request may have removed the row
+            # but lost its response, leaving a stale Registered button on screen.
+            return jsonify({"deleted": True, "already_absent": True})
         registration = existing.data[0]
+        if registration.get("user_id") != user_id:
+            return api_error("This registration belongs to a different student profile", 403)
         event_id = registration["event_id"]
 
         deleted = call_atomic_rpc("campusconnect_deregister", {
