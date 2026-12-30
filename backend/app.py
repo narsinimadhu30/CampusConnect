@@ -1,6 +1,7 @@
-"""Unauthenticated CampusConnect events API backed by Supabase."""
+"""CampusConnect events API backed by the existing Supabase tables."""
 
 import os
+from threading import RLock
 from typing import Any
 
 from dotenv import load_dotenv
@@ -19,12 +20,18 @@ if not supabase_url or not supabase_key:
 
 supabase: Client = create_client(supabase_url, supabase_key)
 
+# The SQL migration uses PostgreSQL row locks and is the cross-process guarantee.
+# This lock keeps the compatibility path safe for concurrent requests handled by
+# the single-process Render command until that migration has been applied.
+_event_lock = RLock()
+_RPC_NOT_INSTALLED = object()
+
 
 @app.after_request
 def add_cors_headers(response):
-    """Allow browser clients from any origin to call this API."""
+    """Allow browser clients from any origin to call this unauthenticated API."""
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type"
     return response
 
@@ -34,26 +41,87 @@ def api_error(message: str, status: int):
 
 
 def database_error(error: APIError):
-    # Keep database internals and credentials out of API responses.
+    """Translate expected database conflicts and hide all other internals."""
+    code = getattr(error, "code", None)
+    message = str(getattr(error, "message", error)).lower()
+
+    if code == "23505" or "already_registered" in message:
+        return api_error("User is already registered for this event", 409)
+    if "event_full" in message:
+        return api_error("Event is at capacity", 409)
+    if "event_closed" in message:
+        return api_error("Registration is closed for this event", 409)
+    if "capacity_below_registrations" in message:
+        return api_error("Capacity cannot be lower than the current registration count", 409)
+    if "event_not_found" in message:
+        return api_error("Event not found", 404)
+    if "not_event_organizer" in message:
+        return api_error("This event is not managed by the selected organizer", 403)
+    if "registration_not_found" in message:
+        return api_error("Registration not found", 404)
     return api_error("Database request failed", 500)
+
+
+def call_atomic_rpc(name: str, params: dict[str, Any]):
+    """Use the transaction-backed SQL function when its migration is installed."""
+    try:
+        return supabase.rpc(name, params).execute().data
+    except APIError as error:
+        code = getattr(error, "code", None)
+        message = str(getattr(error, "message", error)).lower()
+        if code == "PGRST202" or "could not find the function" in message:
+            return _RPC_NOT_INSTALLED
+        raise
 
 
 @app.get("/")
 def index():
-    return jsonify({"service": "CampusConnect API", "endpoints": [
-        "GET /api/events",
-        "GET /api/events/<id>",
-        "POST /api/registrations",
-        "GET /api/me/registrations?user_id=<uuid>",
-        "GET /api/events/<id>/registrations?organizer_id=<uuid>",
-    ]})
+    return jsonify({
+        "service": "CampusConnect API",
+        "endpoints": [
+            "GET /api/users?role=student|organizer",
+            "GET /api/events",
+            "GET /api/events/<id>",
+            "POST /api/events",
+            "PATCH /api/events/<id>",
+            "DELETE /api/events/<id>?organizer_id=<uuid>",
+            "POST /api/registrations",
+            "DELETE /api/registrations/<event_id>?user_id=<uuid>",
+            "GET /api/me/registrations?user_id=<uuid>",
+            "GET /api/events/<id>/registrations?organizer_id=<uuid>",
+        ],
+    })
+
+
+@app.get("/api/users")
+def list_users():
+    role = request.args.get("role")
+    try:
+        query = supabase.table("users").select("id, email, role").order("email")
+        if role:
+            query = query.eq("role", role)
+        result = query.limit(500).execute()
+        return jsonify(result.data)
+    except APIError as error:
+        return database_error(error)
 
 
 @app.get("/api/events")
 def list_events():
     try:
-        result = supabase.table("events").select("*").execute()
-        return jsonify(result.data)
+        result = (
+            supabase.table("events")
+            .select("id, title, capacity, status, organizer_id, registrations(count)")
+            .order("title")
+            .execute()
+        )
+        events = []
+        for event in result.data:
+            event = dict(event)
+            counts = event.pop("registrations", []) or []
+            event["registration_count"] = int(counts[0].get("count", 0)) if counts else 0
+            events.append(event)
+        return jsonify(events)
     except APIError as error:
         return database_error(error)
 
@@ -63,14 +131,166 @@ def get_event(event_id: str):
     try:
         result = (
             supabase.table("events")
-            .select("*")
+            .select("id, title, capacity, status, organizer_id")
             .eq("id", event_id)
             .limit(1)
             .execute()
         )
         if not result.data:
             return api_error("Event not found", 404)
+        event = dict(result.data[0])
+        event["registration_count"] = (
+            supabase.table("registrations")
+            .select("id", count="exact")
+            .eq("event_id", event_id)
+            .execute()
+            .count or 0
+        )
+        return jsonify(event)
+    except APIError as error:
+        return database_error(error)
+
+
+def read_event(event_id: str):
+    result = (
+        supabase.table("events")
+        .select("id, title, capacity, status, organizer_id")
+        .eq("id", event_id)
+        .limit(1)
+        .execute()
+    )
+    return result.data[0] if result.data else None
+
+
+def registration_count(event_id: str) -> int:
+    result = (
+        supabase.table("registrations")
+        .select("id", count="exact")
+        .eq("event_id", event_id)
+        .execute()
+    )
+    return result.count or 0
+
+
+def validate_event_body(body: Any, *, creating: bool):
+    if not isinstance(body, dict):
+        return None, api_error("Request body must be a JSON object", 400)
+
+    organizer_id = body.get("organizer_id")
+    title = body.get("title")
+    capacity = body.get("capacity")
+    status = body.get("status", "open" if creating else None)
+    if not organizer_id:
+        return None, api_error("organizer_id is required", 400)
+    if not isinstance(title, str) or not title.strip():
+        return None, api_error("title is required", 400)
+    if isinstance(capacity, bool) or not isinstance(capacity, int) or capacity < 1:
+        return None, api_error("capacity must be a positive integer", 400)
+    if status not in {"open", "closed"}:
+        return None, api_error("status must be open or closed", 400)
+    return {
+        "organizer_id": organizer_id,
+        "title": title.strip(),
+        "capacity": capacity,
+        "status": status,
+    }, None
+
+
+@app.post("/api/events")
+def create_event():
+    values, error_response = validate_event_body(request.get_json(silent=True), creating=True)
+    if error_response:
+        return error_response
+
+    try:
+        saved = call_atomic_rpc("campusconnect_save_event", {
+            "p_event_id": None,
+            "p_organizer_id": values["organizer_id"],
+            "p_title": values["title"],
+            "p_capacity": values["capacity"],
+            "p_status": values["status"],
+        })
+        if saved is not _RPC_NOT_INSTALLED:
+            return jsonify(saved), 201
+
+        with _event_lock:
+            result = supabase.table("events").insert({
+                "organizer_id": values["organizer_id"],
+                "title": values["title"],
+                "capacity": values["capacity"],
+                "status": values["status"],
+            }).execute()
+        return jsonify(result.data[0] if result.data else {}), 201
+    except APIError as error:
+        return database_error(error)
+
+
+@app.patch("/api/events/<event_id>")
+def update_event(event_id: str):
+    values, error_response = validate_event_body(request.get_json(silent=True), creating=False)
+    if error_response:
+        return error_response
+
+    try:
+        saved = call_atomic_rpc("campusconnect_save_event", {
+            "p_event_id": event_id,
+            "p_organizer_id": values["organizer_id"],
+            "p_title": values["title"],
+            "p_capacity": values["capacity"],
+            "p_status": values["status"],
+        })
+        if saved is not _RPC_NOT_INSTALLED:
+            return jsonify(saved)
+
+        with _event_lock:
+            event = read_event(event_id)
+            if not event:
+                return api_error("Event not found", 404)
+            if event.get("organizer_id") != values["organizer_id"]:
+                return api_error("This event is not managed by the selected organizer", 403)
+            if values["capacity"] < registration_count(event_id):
+                return api_error("Capacity cannot be lower than the current registration count", 409)
+            result = (
+                supabase.table("events")
+                .update({
+                    "title": values["title"],
+                    "capacity": values["capacity"],
+                    "status": values["status"],
+                })
+                .eq("id", event_id)
+                .eq("organizer_id", values["organizer_id"])
+                .execute()
+            )
+        if not result.data:
+            return api_error("Event not found", 404)
         return jsonify(result.data[0])
+    except APIError as error:
+        return database_error(error)
+
+
+@app.delete("/api/events/<event_id>")
+def delete_event(event_id: str):
+    organizer_id = request.args.get("organizer_id")
+    if not organizer_id:
+        return api_error("organizer_id query parameter is required", 400)
+
+    try:
+        deleted = call_atomic_rpc("campusconnect_delete_event", {
+            "p_event_id": event_id,
+            "p_organizer_id": organizer_id,
+        })
+        if deleted is not _RPC_NOT_INSTALLED:
+            return jsonify({"deleted": True})
+
+        with _event_lock:
+            event = read_event(event_id)
+            if not event:
+                return api_error("Event not found", 404)
+            if event.get("organizer_id") != organizer_id:
+                return api_error("This event is not managed by the selected organizer", 403)
+            supabase.table("registrations").delete().eq("event_id", event_id).execute()
+            supabase.table("events").delete().eq("id", event_id).eq("organizer_id", organizer_id).execute()
+        return jsonify({"deleted": True})
     except APIError as error:
         return database_error(error)
 
@@ -87,60 +307,80 @@ def create_registration():
         return api_error("user_id and event_id are required", 400)
 
     try:
-        event_result = (
-            supabase.table("events")
-            .select("id, capacity")
-            .eq("id", event_id)
-            .limit(1)
-            .execute()
-        )
-        if not event_result.data:
-            return api_error("Event not found", 404)
+        created = call_atomic_rpc("campusconnect_register", {
+            "p_event_id": event_id,
+            "p_user_id": user_id,
+        })
+        if created is not _RPC_NOT_INSTALLED:
+            return jsonify(created), 201
 
-        event = event_result.data[0]
+        # Compatibility path; the included migration upgrades this to a database
+        # row lock so it also serializes across workers and Render instances.
+        with _event_lock:
+            event = read_event(event_id)
+            if not event:
+                return api_error("Event not found", 404)
+            if (event.get("status") or "open").lower() != "open":
+                return api_error("Registration is closed for this event", 409)
 
-        existing = (
-            supabase.table("registrations")
-            .select("id")
-            .eq("user_id", user_id)
-            .eq("event_id", event_id)
-            .limit(1)
-            .execute()
-        )
-        if existing.data:
-            return api_error("User is already registered for this event", 409)
-
-        capacity = event.get("capacity")
-        if capacity is not None:
-            registrations = (
+            existing = (
                 supabase.table("registrations")
-                .select("id", count="exact")
+                .select("id")
+                .eq("user_id", user_id)
                 .eq("event_id", event_id)
+                .limit(1)
                 .execute()
             )
-            if registrations.count is not None and registrations.count >= capacity:
-                return api_error("Event is at capacity", 409)
+            if existing.data:
+                return api_error("User is already registered for this event", 409)
 
-        created = supabase.table("registrations").insert({
-            "user_id": user_id,
-            "event_id": event_id,
-        }).execute()
-        registration = created.data[0] if created.data else {
-            "user_id": user_id,
-            "event_id": event_id,
-        }
+            capacity = event.get("capacity")
+            if capacity is not None and registration_count(event_id) >= int(capacity):
+                return api_error("Event is at capacity", 409)
+            result = supabase.table("registrations").insert({
+                "user_id": user_id,
+                "event_id": event_id,
+            }).execute()
+        registration = result.data[0] if result.data else {"user_id": user_id, "event_id": event_id}
         return jsonify(registration), 201
     except APIError as error:
-        # A unique constraint (if configured) can still reject concurrent duplicates.
-        code = getattr(error, "code", None)
-        if code == "23505":
-            return api_error("User is already registered for this event", 409)
+        return database_error(error)
+
+
+@app.delete("/api/registrations/<event_id>")
+def delete_registration(event_id: str):
+    user_id = request.args.get("user_id")
+    if not user_id:
+        return api_error("user_id query parameter is required", 400)
+
+    try:
+        deleted = call_atomic_rpc("campusconnect_deregister", {
+            "p_event_id": event_id,
+            "p_user_id": user_id,
+        })
+        if deleted is not _RPC_NOT_INSTALLED:
+            return jsonify({"deleted": True})
+
+        with _event_lock:
+            event = read_event(event_id)
+            if not event:
+                return api_error("Event not found", 404)
+            result = (
+                supabase.table("registrations")
+                .delete()
+                .eq("event_id", event_id)
+                .eq("user_id", user_id)
+                .execute()
+            )
+        if not result.data:
+            return api_error("Registration not found", 404)
+        return jsonify({"deleted": True})
+    except APIError as error:
         return database_error(error)
 
 
 @app.get("/api/me/registrations")
 def my_registrations():
-    # There is no login/session in this API, so callers identify themselves explicitly.
     user_id = request.args.get("user_id")
     if not user_id:
         return api_error("user_id query parameter is required", 400)
@@ -148,8 +388,9 @@ def my_registrations():
     try:
         result = (
             supabase.table("registrations")
-            .select("*, events(*)")
+            .select("*, events(id, title, capacity, status, organizer_id)")
             .eq("user_id", user_id)
+            .order("created_at", desc=True)
             .execute()
         )
         return jsonify(result.data)
@@ -159,21 +400,22 @@ def my_registrations():
 
 @app.get("/api/events/<event_id>/registrations")
 def event_registrations(event_id: str):
+    organizer_id = request.args.get("organizer_id")
+    if not organizer_id:
+        return api_error("organizer_id query parameter is required", 400)
+
     try:
-        event_result = (
-            supabase.table("events")
-            .select("id")
-            .eq("id", event_id)
-            .limit(1)
-            .execute()
-        )
-        if not event_result.data:
+        event = read_event(event_id)
+        if not event:
             return api_error("Event not found", 404)
+        if event.get("organizer_id") != organizer_id:
+            return api_error("This event is not managed by the selected organizer", 403)
 
         result = (
             supabase.table("registrations")
-            .select("*, users(id, email, role)")
+            .select("id, event_id, user_id, created_at, users(id, email, role)")
             .eq("event_id", event_id)
+            .order("created_at", desc=True)
             .execute()
         )
         return jsonify(result.data)
