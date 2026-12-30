@@ -417,8 +417,47 @@ def delete_registration(registration_id: str):
                 )
             if retry.data:
                 return jsonify({"deleted": True, "used_registration_id_fallback": True})
+            still_present = (
+                supabase.table("registrations")
+                .select("id")
+                .eq("id", registration_id)
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            if still_present.data:
+                return api_error("Registration cancellation did not remove the registration", 500)
             return jsonify({"deleted": True, "already_absent": True})
         if deleted is not _RPC_NOT_INSTALLED:
+            remaining = (
+                supabase.table("registrations")
+                .select("id")
+                .eq("id", registration_id)
+                .eq("user_id", user_id)
+                .limit(1)
+                .execute()
+            )
+            if remaining.data:
+                with _event_lock:
+                    retry = (
+                        supabase.table("registrations")
+                        .delete()
+                        .eq("id", registration_id)
+                        .eq("user_id", user_id)
+                        .select("id")
+                        .execute()
+                    )
+                if not retry.data:
+                    still_present = (
+                        supabase.table("registrations")
+                        .select("id")
+                        .eq("id", registration_id)
+                        .eq("user_id", user_id)
+                        .limit(1)
+                        .execute()
+                    )
+                    if still_present.data:
+                        return api_error("Registration cancellation did not remove the registration", 500)
             return jsonify({"deleted": True})
 
         with _event_lock:
