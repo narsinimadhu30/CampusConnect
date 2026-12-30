@@ -384,10 +384,40 @@ def delete_registration(registration_id: str):
         registration_id = registration["id"]
         event_id = registration["event_id"]
 
-        deleted = call_atomic_rpc("campusconnect_deregister", {
-            "p_event_id": event_id,
-            "p_user_id": user_id,
-        })
+        try:
+            deleted = call_atomic_rpc("campusconnect_deregister", {
+                "p_event_id": event_id,
+                "p_user_id": user_id,
+            })
+        except APIError as rpc_error:
+            # PostgREST versions expose the PL/pgSQL message through different
+            # APIError fields (message, details, or the serialized error).
+            # Inspect all of them so a stale RPC lookup cannot prevent removal
+            # of the exact registration row already verified above.
+            rpc_error_text = " ".join(
+                str(value)
+                for value in (
+                    getattr(rpc_error, "message", None),
+                    getattr(rpc_error, "details", None),
+                    getattr(rpc_error, "hint", None),
+                    rpc_error,
+                )
+                if value is not None
+            ).lower()
+            if "registration_not_found" not in rpc_error_text:
+                raise
+            with _event_lock:
+                retry = (
+                    supabase.table("registrations")
+                    .delete()
+                    .eq("id", registration_id)
+                    .eq("user_id", user_id)
+                    .select("id")
+                    .execute()
+                )
+            if retry.data:
+                return jsonify({"deleted": True, "used_registration_id_fallback": True})
+            return jsonify({"deleted": True, "already_absent": True})
         if deleted is not _RPC_NOT_INSTALLED:
             return jsonify({"deleted": True})
 
