@@ -14,9 +14,24 @@ load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
 app = Flask(__name__)
 
 supabase_url = os.environ.get("SUPABASE_URL")
-supabase_key = os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+# This is a server-side Flask client. Prefer the Supabase secret key so
+# backend-owned operations (including deregistration) are not silently
+# restricted by the public/anon role's table-level RLS policies.
+# Never expose SUPABASE_SECRET_KEY to the browser or put it in a VITE_ variable.
+supabase_key = (
+    os.environ.get("SUPABASE_SECRET_KEY")
+    or os.environ.get("SUPABASE_PUBLISHABLE_KEY")
+)
 if not supabase_url or not supabase_key:
-    raise RuntimeError("SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY must be set")
+    raise RuntimeError(
+        "SUPABASE_URL and either SUPABASE_SECRET_KEY or "
+        "SUPABASE_PUBLISHABLE_KEY must be set"
+    )
+if not os.environ.get("SUPABASE_SECRET_KEY"):
+    app.logger.warning(
+        "SUPABASE_SECRET_KEY is not set; using the publishable key. "
+        "Database writes may be blocked by Row Level Security policies."
+    )
 
 supabase: Client = create_client(supabase_url, supabase_key)
 
@@ -86,7 +101,7 @@ def index():
             "PATCH /api/events/<id>",
             "DELETE /api/events/<id>?organizer_id=<uuid>",
             "POST /api/registrations",
-            "DELETE /api/registrations/<event_id>?user_id=<uuid>",
+            "DELETE /api/registrations/<registration_id>?user_id=<uuid>",
             "GET /api/me/registrations?user_id=<uuid>",
             "GET /api/events/<id>/registrations?organizer_id=<uuid>",
         ],
@@ -362,26 +377,12 @@ def delete_registration(registration_id: str):
             .execute()
         )
         if not existing.data:
-            # Compatibility for an already-open frontend bundle that still
-            # sends event_id instead of registrations.id.
-            event = read_event(registration_id)
-            if event:
-                existing = (
-                    supabase.table("registrations")
-                    .select("id, event_id, user_id")
-                    .eq("event_id", registration_id)
-                    .eq("user_id", user_id)
-                    .limit(1)
-                    .execute()
-                )
-        if not existing.data:
             # DELETE is idempotent. A previous request may have removed the row
             # but lost its response, leaving a stale Registered button on screen.
             return jsonify({"deleted": True, "already_absent": True})
         registration = existing.data[0]
         if registration.get("user_id") != user_id:
             return api_error("This registration belongs to a different student profile", 403)
-        registration_id = registration["id"]
         event_id = registration["event_id"]
 
         try:
@@ -390,6 +391,10 @@ def delete_registration(registration_id: str):
                 "p_user_id": user_id,
             })
         except APIError as rpc_error:
+            # Some deployed versions of the SQL function can report a stale
+            # event/user lookup even though the exact registration row was
+            # found above. Retry against the canonical registration primary key
+            # rather than asking the user to register again.
             # PostgREST versions expose the PL/pgSQL message through different
             # APIError fields (message, details, or the serialized error).
             # Inspect all of them so a stale RPC lookup cannot prevent removal
@@ -428,6 +433,7 @@ def delete_registration(registration_id: str):
             if still_present.data:
                 return api_error("Registration cancellation did not remove the registration", 500)
             return jsonify({"deleted": True, "already_absent": True})
+
         if deleted is not _RPC_NOT_INSTALLED:
             remaining = (
                 supabase.table("registrations")

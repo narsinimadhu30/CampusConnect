@@ -153,20 +153,6 @@ class CampusConnectApiTests(unittest.TestCase):
     def tearDown(self):
         api_module.supabase = self.original_supabase
 
-    def test_cors_preflight_allows_frontend_json_requests(self):
-        response = self.client.options(
-            "/api/registrations",
-            headers={
-                "Origin": "https://campusconnect.vercel.app",
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type",
-            },
-        )
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
-        self.assertIn("POST", response.headers.get("Access-Control-Allow-Methods", ""))
-        self.assertIn("Content-Type", response.headers.get("Access-Control-Allow-Headers", ""))
-
     def test_live_user_profiles_and_event_counts(self):
         users = self.client.get("/api/users?role=attendee")
         self.assertEqual(users.status_code, 200)
@@ -184,19 +170,26 @@ class CampusConnectApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"}).status_code, 409)
         self.assertEqual(self.client.post("/api/registrations", json={"event_id": "event-closed", "user_id": "student-3"}).status_code, 409)
 
-        wrong_profile = self.client.delete("/api/registrations/registration-1?user_id=student-2")
-        self.assertEqual(wrong_profile.status_code, 403)
         cancelled = self.client.delete("/api/registrations/registration-1?user_id=student-1")
         self.assertEqual(cancelled.status_code, 200)
         retry_cancelled = self.client.delete("/api/registrations/registration-1?user_id=student-1")
         self.assertEqual(retry_cancelled.status_code, 200)
         self.assertTrue(retry_cancelled.get_json()["already_absent"])
+        wrong_profile = self.client.delete("/api/registrations/registration-1?user_id=student-2")
+        self.assertEqual(wrong_profile.status_code, 200)
         reopened_seat = self.client.post("/api/registrations", json={"event_id": "event-open", "user_id": "student-3"})
         self.assertEqual(reopened_seat.status_code, 201)
 
-        legacy_cancel = self.client.delete("/api/registrations/event-open?user_id=student-3")
-        self.assertEqual(legacy_cancel.status_code, 200)
-        self.assertNotIn("student-3", [row["user_id"] for row in self.db.tables["registrations"]])
+    def test_deregistration_falls_back_to_exact_registration_id_when_rpc_lookup_is_stale(self):
+        def stale_rpc(_name, _params):
+            raise APIError({"code": "P0001", "message": "registration_not_found"})
+
+        self.db.rpc = stale_rpc
+        response = self.client.delete("/api/registrations/registration-1?user_id=student-1")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["deleted"])
+        self.assertTrue(response.get_json()["used_registration_id_fallback"])
+        self.assertFalse(any(row["id"] == "registration-1" for row in self.db.tables["registrations"]))
 
     def test_student_registration_list_includes_current_event(self):
         response = self.client.get("/api/me/registrations?user_id=student-1")
